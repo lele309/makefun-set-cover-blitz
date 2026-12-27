@@ -1,193 +1,167 @@
 import os
 
 
-def minimum_cover(universe_size, subset_masks):
-    goal = (1 << universe_size) - 1
-    pool = [mask for mask in set(subset_masks) if mask]
-    if not pool:
-        return 0 if universe_size == 0 else -1
-    covered = 0
-    for mask in pool:
-        covered |= mask
-    if covered != goal:
+def solve_case(width, given):
+    full = (1 << width) - 1
+    masks = [m for m in set(given) if m]
+    if not masks:
+        return 0 if width == 0 else -1
+    union_all = 0
+    for m in masks:
+        union_all |= m
+    if union_all != full:
         return -1
-    if goal in pool:
+    if full in masks:
         return 1
-    pool.sort(key=lambda mask: -mask.bit_count())
-    maximal = []
-    for mask in pool:
-        for kept in maximal:
-            if mask & ~kept == 0:
+    masks.sort(key=lambda m: -m.bit_count())
+    keepers = []
+    for m in masks:
+        dominated = False
+        for k in keepers:
+            if m & ~k == 0:
+                dominated = True
                 break
-        else:
-            maximal.append(mask)
-    pool = maximal
-    owners_first = [[] for _ in range(universe_size)]
-    hood_first = [0] * universe_size
-    for mask in pool:
-        bits = mask
-        while bits:
-            low = bits & -bits
-            element = low.bit_length() - 1
-            owners_first[element].append(mask)
-            hood_first[element] |= mask
-            bits ^= low
-    # Renumber elements so the packing order (smallest neighbourhood
-    # first) becomes plain low-to-high bit order; the packing bound
-    # then only iterates once per packed element.
-    order = sorted(range(universe_size), key=lambda e: hood_first[e].bit_count())
-    position = [0] * universe_size
-    for index, element in enumerate(order):
-        position[element] = index
+        if not dominated:
+            keepers.append(m)
+    masks = keepers
+    # Neighbourhood of each element: everything sharing a set with it.
+    reach = [0] * width
+    for m in masks:
+        rest = m
+        while rest:
+            bit = rest & -rest
+            reach[bit.bit_length() - 1] |= m
+            rest ^= bit
+    # Renumber so tightest neighbourhoods sit on the lowest bits;
+    # the packing bound then walks packed elements only.
+    ranking = sorted(range(width), key=lambda e: reach[e].bit_count())
+    slot = [0] * width
+    for idx, elem in enumerate(ranking):
+        slot[elem] = idx
 
-    def renumber(mask):
+    def remap(m):
         out = 0
-        bits = mask
-        while bits:
-            low = bits & -bits
-            out |= 1 << position[low.bit_length() - 1]
-            bits ^= low
+        rest = m
+        while rest:
+            bit = rest & -rest
+            out |= 1 << slot[bit.bit_length() - 1]
+            rest ^= bit
         return out
 
-    pool = [renumber(mask) for mask in pool]
-    owners = [[] for _ in range(universe_size)]
-    hood = [0] * universe_size
-    for mask in pool:
-        bits = mask
-        while bits:
-            low = bits & -bits
-            element = low.bit_length() - 1
-            owners[element].append(mask)
-            hood[element] |= mask
-            bits ^= low
-    owner_count = [len(group) for group in owners]
-    hood_by_bit = {1 << e: hood[e] for e in range(universe_size)}
-    widest = max(mask.bit_count() for mask in pool)
-
-    def greedy_total(first_pick):
-        remaining = goal
-        chosen = 0
-        if first_pick:
-            remaining &= ~first_pick
-            chosen = 1
-        while remaining:
-            best_gain = -1
-            best_mask = 0
-            for mask in pool:
-                gain = (mask & remaining).bit_count()
-                if gain > best_gain:
-                    best_gain = gain
-                    best_mask = mask
-            remaining &= ~best_mask
-            chosen += 1
-        return chosen
-
-    upper = greedy_total(0)
-    for seed_mask in pool[:12]:
-        trial = greedy_total(seed_mask)
-        if trial < upper:
-            upper = trial
-
-    def packing_bound(remaining, limit):
-        tally = 0
-        rest = remaining
+    masks = [remap(m) for m in masks]
+    owners = [[] for _ in range(width)]
+    reach = [0] * width
+    for m in masks:
+        rest = m
         while rest:
-            low = rest & -rest
+            bit = rest & -rest
+            elem = bit.bit_length() - 1
+            owners[elem].append(m)
+            reach[elem] |= m
+            rest ^= bit
+    owner_total = [len(group) for group in owners]
+    reach_by_bit = {1 << e: reach[e] for e in range(width)}
+    widest = max(m.bit_count() for m in masks)
+
+    def greedy(seed):
+        left = full
+        used = 0
+        if seed:
+            left &= ~seed
+            used = 1
+        while left:
+            top_gain = -1
+            top_mask = 0
+            for m in masks:
+                gain = (m & left).bit_count()
+                if gain > top_gain:
+                    top_gain = gain
+                    top_mask = m
+            left &= ~top_mask
+            used += 1
+        return used
+
+    ceiling = greedy(0)
+    for seed in masks[:12]:
+        attempt = greedy(seed)
+        if attempt < ceiling:
+            ceiling = attempt
+
+    def packing(left, cap):
+        tally = 0
+        while left:
+            bit = left & -left
             tally += 1
-            if tally > limit:
+            if tally > cap:
                 return tally
-            rest &= ~hood_by_bit[low]
+            left &= ~reach_by_bit[bit]
         return tally
 
-    lower = max(
-        packing_bound(goal, upper),
-        (universe_size + widest - 1) // widest,
-    )
-    dead_ends = {}
+    floor = max(packing(full, ceiling), (width + widest - 1) // widest)
+    failed_at = {}
 
-    def feasible(remaining, budget, count):
-        if not remaining:
+    def search(left, budget, left_total):
+        if not left:
             return True
         if budget == 0:
             return False
-        failed = dead_ends.get(remaining)
-        if failed is not None and budget <= failed:
+        known = failed_at.get(left)
+        if known is not None and budget <= known:
             return False
-        if (count + widest - 1) // widest > budget:
-            dead_ends[remaining] = budget
+        if (left_total + widest - 1) // widest > budget:
+            failed_at[left] = budget
             return False
-        tally = 0
-        rest = remaining
-        while rest:
-            low = rest & -rest
-            tally += 1
-            if tally > budget:
-                dead_ends[remaining] = budget
-                return False
-            rest &= ~hood_by_bit[low]
-        scarcest = None
-        scarcest_n = 999
-        scan = remaining
+        if packing(left, budget) > budget:
+            failed_at[left] = budget
+            return False
+        branch_group = None
+        branch_total = 999
+        scan = left
         while scan:
-            low = scan & -scan
-            element = low.bit_length() - 1
-            options_n = owner_count[element]
-            if options_n < scarcest_n:
-                scarcest_n = options_n
-                scarcest = owners[element]
-                if options_n <= 1:
+            bit = scan & -scan
+            elem = bit.bit_length() - 1
+            total = owner_total[elem]
+            if total < branch_total:
+                branch_total = total
+                branch_group = owners[elem]
+                if total <= 1:
                     break
-            scan ^= low
-        if scarcest_n == 1:
-            piece = scarcest[0] & remaining
-            if feasible(remaining & ~piece, budget - 1, count - piece.bit_count()):
+            scan ^= bit
+        # Distinct remainders only, widest first; subset remainders
+        # are cheap to revisit, so no extra filtering pass.
+        options = list({m & left for m in branch_group})
+        options.sort(key=int.bit_count, reverse=True)
+        for piece in options:
+            if search(left & ~piece, budget - 1, left_total - piece.bit_count()):
                 return True
-            dead_ends[remaining] = budget
-            return False
-        pieces = sorted(
-            (mask & remaining for mask in scarcest),
-            key=int.bit_count,
-            reverse=True,
-        )
-        reduced = []
-        for piece in pieces:
-            for other in reduced:
-                if piece & ~other == 0:
-                    break
-            else:
-                reduced.append(piece)
-        for piece in reduced:
-            if feasible(remaining & ~piece, budget - 1, count - piece.bit_count()):
-                return True
-        dead_ends[remaining] = budget
+        failed_at[left] = budget
         return False
 
-    for budget in range(lower, upper):
-        if feasible(goal, budget, universe_size):
+    for budget in range(floor, ceiling):
+        if search(full, budget, width):
             return budget
-    return upper
+    return ceiling
 
 
-def entrypoint():
-    filename = os.listdir('/input')[0]
-    numbers = list(map(int, open('/input/' + filename, 'rb').read().split()))
-    cursor = iter(numbers)
-    case_total = next(cursor, 0)
-    answers = []
-    for _ in range(case_total):
-        universe_size = next(cursor)
-        subset_total = next(cursor)
-        subset_masks = []
-        for _ in range(subset_total):
-            member_total = next(cursor)
+def main():
+    name = os.listdir('/input')[0]
+    values = iter(list(map(int, open('/input/' + name, 'rb').read().split())))
+    case_count = next(values, 0)
+    lines = []
+    for _ in range(case_count):
+        width = next(values)
+        set_count = next(values)
+        masks = []
+        for _ in range(set_count):
+            member_count = next(values)
             mask = 0
-            for _ in range(member_total):
-                mask |= 1 << next(cursor)
-            subset_masks.append(mask)
-        answers.append(str(minimum_cover(universe_size, subset_masks)).strip())
+            for _ in range(member_count):
+                mask |= 1 << next(values)
+            masks.append(mask)
+        lines.append(str(solve_case(width, masks)).strip())
     os.makedirs('/output', exist_ok=True)
-    with open('/output/' + filename[:-2] + 'out', 'w') as handle:
-        handle.write('\n'.join(answers) + ('\n' if answers else ''))
+    with open('/output/' + name[:-2] + 'out', 'w') as handle:
+        handle.write('\n'.join(lines) + ('\n' if lines else ''))
 
 
-entrypoint()
+main()
